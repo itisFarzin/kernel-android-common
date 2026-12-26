@@ -3334,12 +3334,34 @@ static bool consume_obj_stock(struct obj_cgroup *objcg, unsigned int nr_bytes)
 	return ret;
 }
 
+/* Valid cached_objcg: NULL, or aligned LM-range pointer. */
+static bool stock_objcg_valid(struct obj_cgroup *objcg)
+{
+	if (!objcg)
+		return true;
+	if ((unsigned long)objcg & (__alignof__(*objcg) - 1))
+		return false;
+	return virt_addr_valid(objcg);
+}
+
 static struct obj_cgroup *drain_obj_stock(struct memcg_stock_pcp *stock)
 {
 	struct obj_cgroup *old = READ_ONCE(stock->cached_objcg);
 
 	if (!old)
 		return NULL;
+
+	/* Corrupt stock slot: reset instead of dereferencing. */
+	if (!stock_objcg_valid(old)) {
+		pr_warn_ratelimited("memcg: corrupt cached_objcg %p, dropping stock\n",
+				    old);
+		WRITE_ONCE(stock->cached_objcg, NULL);
+		stock->nr_bytes = 0;
+		stock->nr_slab_reclaimable_b = 0;
+		stock->nr_slab_unreclaimable_b = 0;
+		stock->cached_pgdat = NULL;
+		return NULL;
+	}
 
 	if (stock->nr_bytes) {
 		unsigned int nr_pages = stock->nr_bytes >> PAGE_SHIFT;
@@ -3403,7 +3425,7 @@ static bool obj_stock_flush_required(struct memcg_stock_pcp *stock,
 	struct obj_cgroup *objcg = READ_ONCE(stock->cached_objcg);
 	struct mem_cgroup *memcg;
 
-	if (objcg) {
+	if (objcg && stock_objcg_valid(objcg)) {
 		memcg = obj_cgroup_memcg(objcg);
 		if (memcg && mem_cgroup_is_descendant(memcg, root_memcg))
 			return true;

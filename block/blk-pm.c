@@ -54,7 +54,8 @@ EXPORT_SYMBOL(blk_pm_runtime_init);
  *
  * Return:
  *    0		- OK to runtime suspend the device
- *    -EBUSY	- Device should not be runtime suspended
+ *    -EBUSY	- Device should not be runtime suspended, or the
+ *		  queue is dying (no suspend of a dying queue)
  */
 int blk_pre_runtime_suspend(struct request_queue *q)
 {
@@ -62,6 +63,18 @@ int blk_pre_runtime_suspend(struct request_queue *q)
 
 	if (!q->dev)
 		return ret;
+
+	/*
+	 * Pins q->refs: defers blk_free_queue_rcu/percpu_ref_exit
+	 * to blk_put_queue() below; other teardown (DYING,
+	 * blk_mq_release) may still proceed concurrently.
+	 */
+	if (!blk_get_queue(q))
+		return -EBUSY;
+	if (blk_queue_dying(q)) {
+		blk_put_queue(q);
+		return -EBUSY;
+	}
 
 	WARN_ON_ONCE(q->rpm_status != RPM_ACTIVE);
 
@@ -100,6 +113,7 @@ int blk_pre_runtime_suspend(struct request_queue *q)
 		blk_clear_pm_only(q);
 	}
 
+	blk_put_queue(q);
 	return ret;
 }
 EXPORT_SYMBOL(blk_pre_runtime_suspend);

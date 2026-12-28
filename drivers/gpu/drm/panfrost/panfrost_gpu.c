@@ -206,6 +206,9 @@ static const struct panfrost_model gpu_models[] = {
 	GPU_MODEL(g31, 0x7003,
 		GPU_REV(g31, 1, 0)),
 
+	GPU_MODEL(g68, 0x9004,
+		GPU_REV(g68, 1, 0), GPU_REV(g68, 1, 1)),
+
 	GPU_MODEL(g57, 0x9001,
 		GPU_REV(g57, 0, 0)),
 
@@ -216,6 +219,7 @@ static const struct panfrost_model gpu_models[] = {
 	 */
 	GPU_MODEL(g57, 0x9003,
 		GPU_REV(g57, 0, 0)),
+	{ /* sentinel */ }
 };
 
 static void panfrost_gpu_init_features(struct panfrost_device *pfdev)

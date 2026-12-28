@@ -96,6 +96,33 @@ static int panfrost_regulator_init(struct panfrost_device *pfdev)
 	for (i = 0; i < pfdev->comp->num_supplies; i++)
 		pfdev->regulators[i].supply = pfdev->comp->supply_names[i];
 
+	/* Never accept a dummy supply: on platforms like MT6877 the "mali"
+	 * regulator is provided by a loadable module (the gpufreq power
+	 * bridge) that powers the DEVAPC-protected MFGPLL domain. A dummy
+	 * regulator would let probe proceed with the GPU domain off and
+	 * crash on the first clock read. regulator_get_optional() never
+	 * falls back to the dummy regulator, so use it to wait for the real
+	 * supply before doing the normal bulk get.
+	 */
+	for (i = 0; i < pfdev->comp->num_supplies; i++) {
+		struct regulator *reg;
+
+		reg = regulator_get_optional(pfdev->dev,
+					     pfdev->comp->supply_names[i]);
+		if (IS_ERR(reg)) {
+			ret = PTR_ERR(reg);
+			if (ret == -ENODEV)
+				return -EPROBE_DEFER;
+			if (ret != -EPROBE_DEFER)
+				dev_err(pfdev->dev,
+					"failed to get regulator %s: %d\n",
+					pfdev->comp->supply_names[i], ret);
+			return ret;
+		}
+		if (reg)
+			regulator_put(reg);
+	}
+
 	ret = devm_regulator_bulk_get(pfdev->dev,
 				      pfdev->comp->num_supplies,
 				      pfdev->regulators);
@@ -207,17 +234,18 @@ int panfrost_device_init(struct panfrost_device *pfdev)
 
 	spin_lock_init(&pfdev->as_lock);
 
-	err = panfrost_clk_init(pfdev);
-	if (err) {
-		dev_err(pfdev->dev, "clk init failed %d\n", err);
-		return err;
-	}
-
+	/* Bring up power before clocks: on MediaTek MT6877 the MFGPLL
+	 * registers (0x13fa0000) live in a DEVAPC-protected GPU power
+	 * domain powered by the "mali" supply. Preparing the clock while
+	 * that domain is off causes a synchronous external abort in
+	 * mtk_pll_prepare(). panfrost_devfreq_init() may skip regulator
+	 * setup when an OPP table is present, so run it first.
+	 */
 	err = panfrost_devfreq_init(pfdev);
 	if (err) {
 		if (err != -EPROBE_DEFER)
 			dev_err(pfdev->dev, "devfreq init failed %d\n", err);
-		goto out_clk;
+		return err;
 	}
 
 	/* OPP will handle regulators */
@@ -227,25 +255,31 @@ int panfrost_device_init(struct panfrost_device *pfdev)
 			goto out_devfreq;
 	}
 
+	err = panfrost_pm_domain_init(pfdev);
+	if (err)
+		goto out_regulator;
+
+	err = panfrost_clk_init(pfdev);
+	if (err) {
+		dev_err(pfdev->dev, "clk init failed %d\n", err);
+		goto out_pm_domain;
+	}
+
 	err = panfrost_reset_init(pfdev);
 	if (err) {
 		dev_err(pfdev->dev, "reset init failed %d\n", err);
-		goto out_regulator;
+		goto out_clk;
 	}
-
-	err = panfrost_pm_domain_init(pfdev);
-	if (err)
-		goto out_reset;
 
 	pfdev->iomem = devm_platform_ioremap_resource(pfdev->pdev, 0);
 	if (IS_ERR(pfdev->iomem)) {
 		err = PTR_ERR(pfdev->iomem);
-		goto out_pm_domain;
+		goto out_reset;
 	}
 
 	err = panfrost_gpu_init(pfdev);
 	if (err)
-		goto out_pm_domain;
+		goto out_reset;
 
 	err = panfrost_mmu_init(pfdev);
 	if (err)
@@ -266,16 +300,16 @@ out_mmu:
 	panfrost_mmu_fini(pfdev);
 out_gpu:
 	panfrost_gpu_fini(pfdev);
-out_pm_domain:
-	panfrost_pm_domain_fini(pfdev);
 out_reset:
 	panfrost_reset_fini(pfdev);
+out_clk:
+	panfrost_clk_fini(pfdev);
+out_pm_domain:
+	panfrost_pm_domain_fini(pfdev);
 out_regulator:
 	panfrost_regulator_fini(pfdev);
 out_devfreq:
 	panfrost_devfreq_fini(pfdev);
-out_clk:
-	panfrost_clk_fini(pfdev);
 	return err;
 }
 
@@ -285,11 +319,11 @@ void panfrost_device_fini(struct panfrost_device *pfdev)
 	panfrost_job_fini(pfdev);
 	panfrost_mmu_fini(pfdev);
 	panfrost_gpu_fini(pfdev);
-	panfrost_pm_domain_fini(pfdev);
 	panfrost_reset_fini(pfdev);
-	panfrost_devfreq_fini(pfdev);
-	panfrost_regulator_fini(pfdev);
 	panfrost_clk_fini(pfdev);
+	panfrost_pm_domain_fini(pfdev);
+	panfrost_regulator_fini(pfdev);
+	panfrost_devfreq_fini(pfdev);
 }
 
 #define PANFROST_EXCEPTION(id) \

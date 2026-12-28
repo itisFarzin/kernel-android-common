@@ -692,6 +692,15 @@ static const struct panfrost_compatible mediatek_mt8192_data = {
 	.pm_domain_names = mediatek_mt8192_pm_domains,
 };
 
+/* MT6877 exposes the GPU MFG power gates and vgpu/vsram rails through
+ * gpufreq; the vendor mt6877-panfrost-regulator bridge presents that power
+ * state as the "mali" supply, so Panfrost requests and enables it directly.
+ */
+static const struct panfrost_compatible mediatek_mt6877_data = {
+	.num_supplies = ARRAY_SIZE(mediatek_mt8192_supplies) - 1,
+	.supply_names = mediatek_mt8192_supplies,
+};
+
 static const struct of_device_id dt_match[] = {
 	/* Set first to probe before the generic compatibles */
 	{ .compatible = "amlogic,meson-gxm-mali",
@@ -713,6 +722,7 @@ static const struct of_device_id dt_match[] = {
 	{ .compatible = "mediatek,mt8183b-mali", .data = &mediatek_mt8183_b_data },
 	{ .compatible = "mediatek,mt8186-mali", .data = &mediatek_mt8186_data },
 	{ .compatible = "mediatek,mt8192-mali", .data = &mediatek_mt8192_data },
+	{ .compatible = "mediatek,mt6877-mali", .data = &mediatek_mt6877_data },
 	{}
 };
 MODULE_DEVICE_TABLE(of, dt_match);
